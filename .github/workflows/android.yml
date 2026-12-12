@@ -37,6 +37,12 @@ jobs:
           sed -i 's#</manifest>#    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.location.gps" android:required="false" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n</manifest>#' $M
           cat $M
 
+      - name: Add the "turn on location" plugin
+        run: |
+          cp android-config/java/*.java android/app/src/main/java/io/github/chestnumber2lab/pinbook/
+          sed -i '0,/^dependencies {/s//dependencies {\n    implementation "com.google.android.gms:play-services-location:21.3.0"/' android/app/build.gradle
+          grep -n "play-services-location" android/app/build.gradle
+
       - name: App icon and splash
         continue-on-error: true
         run: npx capacitor-assets generate --android --iconBackgroundColor '#1d4a40' --splashBackgroundColor '#1d4a40'

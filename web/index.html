@@ -98,6 +98,7 @@ main#list{flex:1;overflow-y:auto;padding-bottom:calc(100px + env(safe-area-inset
 .fix .k{font-weight:500}
 .fix .c{font-size:12.5px;color:var(--muted)}
 .acc{font:500 13px var(--mono)}
+.fix-on{grid-column:1/-1}
 label.lbl{font:500 11px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);display:block;margin-bottom:6px}
 textarea,input.txt{width:100%;border:1px solid var(--line);border-radius:10px;background:var(--paper);padding:10px 12px;resize:vertical}
 .row{display:flex;gap:8px;flex-wrap:wrap}
@@ -191,6 +192,7 @@ textarea,input.txt{width:100%;border:1px solid var(--line);border-radius:10px;ba
       <span class="dot seek" id="fixDot"></span>
       <div><div class="k" id="fixText">Finding your location…</div><div class="c mono" id="fixCoords">Keep GPS on. Accuracy improves over a few seconds.</div></div>
       <span class="acc" id="fixAcc"></span>
+      <button class="btn primary fix-on" id="fixOn" hidden>Turn on location</button>
     </div>
     <div>
       <label class="lbl" for="noteIn">Note</label>
@@ -427,6 +429,7 @@ function locateOnce(){
   });
 }
 $("#locBtn").onclick = async () => {
+  if (!(await ensureLocationOn())){ toast("Location is switched off"); return; }
   try { const p = await locateOnce(); map.setView([here.lat, here.lng], 16); render(); }
   catch (e) { toast(geoError(e)); }
 };
@@ -449,7 +452,29 @@ function openCapture(){
   $("#fixCoords").textContent = "Keep GPS on. Accuracy improves over a few seconds.";
   $("#fixAcc").textContent = "";
   $("#capSheet").hidden = false;
+  startFix();
+}
+// Location switched off: Android shows its "Turn on location?" dialog (APK only)
+async function ensureLocationOn(){
+  const LS = isNative && window.Capacitor.Plugins && window.Capacitor.Plugins.LocationSettings;
+  if (!LS) return true;
+  try { return (await LS.enable()).enabled; } catch { return true; }
+}
+function showLocationOff(msg){
+  $("#fixDot").className = "dot poor";
+  $("#fixText").textContent = msg || "Location is switched off";
+  $("#fixCoords").textContent = "Turn on location to pin this spot.";
+  $("#fixAcc").textContent = "";
+  $("#fixOn").hidden = false;
+}
+async function startFix(){
+  $("#fixOn").hidden = true;
   if (!navigator.geolocation){ $("#fixText").textContent = "This browser can't read location."; return; }
+  $("#fixDot").className = "dot seek";
+  $("#fixText").textContent = "Finding your location…";
+  $("#fixCoords").textContent = "Accuracy improves over a few seconds.";
+  if (!(await ensureLocationOn())){ showLocationOff(); return; }
+  if ($("#capSheet").hidden || watchId !== null) return;
   watchId = navigator.geolocation.watchPosition(pos => {
     const a = pos.coords.accuracy;
     if (!best || a <= best.coords.accuracy) best = pos;
@@ -461,11 +486,14 @@ function openCapture(){
     $("#fixAcc").textContent = "±" + Math.round(b.accuracy) + " m";
     $("#capSave").disabled = false;
   }, err => {
-    $("#fixDot").className = "dot poor";
-    $("#fixText").textContent = geoError(err);
-    $("#fixCoords").textContent = "";
-  }, {enableHighAccuracy:true, maximumAge:0, timeout:30000});
+    if (best) return;                       // keep the fix we already have
+    if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+    watchId = null;
+    if (err.code === 1){ $("#fixDot").className = "dot poor"; $("#fixText").textContent = geoError(err); $("#fixCoords").textContent = ""; return; }
+    showLocationOff(err.code === 2 ? "Location is switched off" : "No GPS fix yet");
+  }, {enableHighAccuracy:true, maximumAge:0, timeout:20000});
 }
+$("#fixOn").onclick = () => startFix();
 function closeCapture(){
   if (watchId !== null) navigator.geolocation.clearWatch(watchId);
   watchId = null; $("#capSheet").hidden = true;
@@ -552,6 +580,7 @@ async function openDetail(id){
     if (b){ $("#detImg").src = thumbs.get(cur.id) || URL.createObjectURL(b); $("#detPrev").hidden = false; }
   }
   $("#detSheet").hidden = false;
+  setTimeout(() => prepareShare().catch(() => {}), 350);
 }
 function closeDetail(){ $("#detSheet").hidden = true; selected = null; if (accCircle){ accCircle.remove(); accCircle = null; } render(); }
 $("#detSave").onclick = async () => {
@@ -591,8 +620,11 @@ function wrapLines(ctx, text, maxW, maxLines){
 // Photo with a location stamp along the bottom (like a GPS camera)
 async function stampedPhoto(p, note){
   const blob = await DB.photo(p.id); if (!blob) return null;
-  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(blob); });
-  const W = img.naturalWidth, H = img.naturalHeight;
+  let img;
+  try { img = await createImageBitmap(blob); }
+  catch { img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(blob); }); }
+  const W0 = img.width, H0 = img.height, sc = Math.min(1, 1280 / Math.max(W0, H0));
+  const W = Math.round(W0*sc), H = Math.round(H0*sc);
   const c = document.createElement("canvas"), ctx = c.getContext("2d");
   const pad = Math.round(W*0.035), big = Math.max(18, Math.round(W*0.042)), small = Math.max(14, Math.round(W*0.03));
   ctx.font = `600 ${big}px "IBM Plex Sans", system-ui, sans-serif`;
@@ -621,34 +653,51 @@ async function stampedPhoto(p, note){
   for (const l of info){ ctx.fillText(l, pad, y + small*0.15); y += small*1.4; }
   ctx.font = `500 ${Math.round(small*0.8)}px "IBM Plex Mono", monospace`; ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.textAlign = "right";
   ctx.fillText("Pinbook", W - pad, H - pad - small*0.8);
-  return new Promise(r => c.toBlob(b => r(b), "image/jpeg", .88));
+  return new Promise(r => c.toBlob(b => r(b), "image/jpeg", .85));
 }
-async function sharePin(){
+// The stamped photo is made (and saved to the app cache) as soon as a pin opens,
+// so tapping Share only has to open the share sheet.
+let sharePrep = null;
+function prepareShare(){
   const p = cur, note = $("#detNote").value.trim();
-  const text = pinShareText(p, note);
-  const title = note ? note.split("\n")[0].slice(0, 60) : (p.place || "Pinned location");
+  const key = [p.id, note, p.place].join("|");
+  if (sharePrep && sharePrep.key === key) return sharePrep.promise;
+  const promise = (async () => {
+    const text = pinShareText(p, note);
+    const title = note ? note.split("\n")[0].slice(0, 60) : (p.place || "Pinned location");
+    if (!p.hasPhoto) return {text, title};
+    const img = await stampedPhoto(p, note);
+    if (!img) return {text, title};
+    const fname = `pin-${p.id.slice(0, 8)}.jpg`;
+    if (isNative){
+      const data = (await blobToDataURL(img)).split(",")[1];
+      const w = await window.Capacitor.Plugins.Filesystem.writeFile({path: fname, data, directory: "CACHE"});
+      return {text, title, uri: w.uri};
+    }
+    return {text, title, file: new File([img], fname, {type: "image/jpeg"})};
+  })();
+  sharePrep = {key, promise};
+  promise.catch(() => { if (sharePrep && sharePrep.promise === promise) sharePrep = null; });
+  return promise;
+}
+let prepTimer;
+$("#detNote").addEventListener("input", () => { clearTimeout(prepTimer); prepTimer = setTimeout(() => { if (!$("#detSheet").hidden) prepareShare(); }, 700); });
+async function sharePin(){
   const btn = $("#detShare"); btn.disabled = true;
   try {
-    const img = p.hasPhoto ? await stampedPhoto(p, note) : null;
-    const fname = `pin-${new Date(p.ts).toISOString().slice(0,16).replace(/[:T]/g,"-")}.jpg`;
+    const d = await prepareShare();
     if (isNative){
-      const {Filesystem, Share} = window.Capacitor.Plugins;
-      if (img){
-        const data = (await blobToDataURL(img)).split(",")[1];
-        const w = await Filesystem.writeFile({path: fname, data, directory: "CACHE"});
-        await Share.share({title, text, files: [w.uri], dialogTitle: "Share pin"});
-      } else {
-        await Share.share({title, text, dialogTitle: "Share pin"});
-      }
+      const opts = {title: d.title, text: d.text, dialogTitle: "Share pin"};
+      if (d.uri) opts.files = [d.uri];
+      await window.Capacitor.Plugins.Share.share(opts);
       return;
     }
     if (navigator.share){
-      const file = img ? new File([img], fname, {type: "image/jpeg"}) : null;
-      if (file && navigator.canShare && navigator.canShare({files: [file]})) await navigator.share({title, text, files: [file]});
-      else await navigator.share({title, text});
+      if (d.file && navigator.canShare && navigator.canShare({files: [d.file]})) await navigator.share({title: d.title, text: d.text, files: [d.file]});
+      else await navigator.share({title: d.title, text: d.text});
       return;
     }
-    await navigator.clipboard.writeText(text); toast("Pin details copied");
+    await navigator.clipboard.writeText(d.text); toast("Pin details copied");
   } catch (e) {
     const m = String(e && (e.message || e.name) || e);
     if (!/cancel|abort/i.test(m)) toast("Couldn't share: " + m);
@@ -676,7 +725,7 @@ $("#fromIn").onchange = e => { F.from = e.target.value; render(true); };
 $("#toIn").onchange = e => { F.to = e.target.value; render(true); };
 $("#nearSel").onchange = async e => {
   F.near = +e.target.value; e.target.classList.toggle("on", F.near > 0);
-  if (F.near && !here){ try { await locateOnce(); } catch (err){ toast(geoError(err)); } }
+  if (F.near && !here){ try { if (!(await ensureLocationOn())) throw {code:2}; await locateOnce(); } catch (err){ toast(geoError(err)); } }
   render(true);
 };
 $("#photoChip").onclick = e => { F.photo = !F.photo; e.currentTarget.setAttribute("aria-pressed", F.photo); render(true); };
