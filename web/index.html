@@ -101,7 +101,7 @@ main#list{flex:1;overflow-y:auto;padding-bottom:calc(100px + env(safe-area-inset
 label.lbl{font:500 11px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);display:block;margin-bottom:6px}
 textarea,input.txt{width:100%;border:1px solid var(--line);border-radius:10px;background:var(--paper);padding:10px 12px;resize:vertical}
 .row{display:flex;gap:8px;flex-wrap:wrap}
-.btn{border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:10px 14px;font-weight:500;display:inline-flex;align-items:center;gap:8px;justify-content:center}
+.btn{text-decoration:none;border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:10px 14px;font-weight:500;display:inline-flex;align-items:center;gap:8px;justify-content:center}
 .btn svg{width:18px;height:18px}
 .btn.primary{background:var(--pine);color:var(--on-pine);border-color:var(--pine)}
 .btn.danger{color:var(--danger)}
@@ -233,6 +233,7 @@ textarea,input.txt{width:100%;border:1px solid var(--line);border-radius:10px;ba
       <input class="txt" id="detTags" placeholder="No tags" autocomplete="off">
     </div>
     <div class="row">
+      <button class="btn primary" id="detShare"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></svg>Share</button>
       <button class="btn" id="detCopy">Copy coordinates</button>
       <a class="btn" id="detMaps" target="_blank" rel="noopener">Directions</a>
     </div>
@@ -564,6 +565,96 @@ $("#detDel").onclick = async () => {
   if (thumbs.has(cur.id)){ URL.revokeObjectURL(thumbs.get(cur.id)); thumbs.delete(cur.id); }
   closeDetail(); toast("Pin deleted");
 };
+/* ---------- share a pin ---------- */
+function pinShareText(p, note){
+  const lines = [];
+  if (note) lines.push(note);
+  if (p.place) lines.push("📍 " + (p.placeFull || p.place));
+  lines.push(`🧭 ${fmtCoord(p.lat, p.lng)} (±${p.acc} m)`);
+  lines.push("🕒 " + fmtFull(p.ts));
+  lines.push(`https://maps.google.com/?q=${p.lat.toFixed(6)},${p.lng.toFixed(6)}`);
+  return lines.join("\n");
+}
+function wrapLines(ctx, text, maxW, maxLines){
+  const out = [];
+  for (const para of String(text).split("\n")){
+    let line = "";
+    for (const word of para.split(/\s+/)){
+      const t = line ? line + " " + word : word;
+      if (ctx.measureText(t).width > maxW && line){ out.push(line); line = word; } else line = t;
+    }
+    if (line) out.push(line);
+  }
+  if (out.length > maxLines){ out.length = maxLines; out[maxLines-1] = out[maxLines-1].replace(/.{0,2}$/, "…"); }
+  return out;
+}
+// Photo with a location stamp along the bottom (like a GPS camera)
+async function stampedPhoto(p, note){
+  const blob = await DB.photo(p.id); if (!blob) return null;
+  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(blob); });
+  const W = img.naturalWidth, H = img.naturalHeight;
+  const c = document.createElement("canvas"), ctx = c.getContext("2d");
+  const pad = Math.round(W*0.035), big = Math.max(18, Math.round(W*0.042)), small = Math.max(14, Math.round(W*0.03));
+  ctx.font = `600 ${big}px "IBM Plex Sans", system-ui, sans-serif`;
+  const title = note ? note.split("\n")[0] : (p.place || "Pinned location");
+  const tLines = wrapLines(ctx, title, W - pad*2 - big*1.6, 2);
+  ctx.font = `400 ${small}px "IBM Plex Sans", system-ui, sans-serif`;
+  const info = [];
+  if (p.place && note) info.push(...wrapLines(ctx, p.place, W - pad*2, 2));
+  info.push(`${fmtCoord(p.lat, p.lng)}  ±${p.acc} m`);
+  info.push(fmtFull(p.ts));
+  const bandH = pad*2 + tLines.length*big*1.25 + info.length*small*1.4;
+  c.width = W; c.height = H;
+  ctx.drawImage(img, 0, 0, W, H);
+  const g = ctx.createLinearGradient(0, H - bandH - pad*2, 0, H);
+  g.addColorStop(0, "rgba(10,20,17,0)"); g.addColorStop(.35, "rgba(10,20,17,.72)"); g.addColorStop(1, "rgba(10,20,17,.86)");
+  ctx.fillStyle = g; ctx.fillRect(0, H - bandH - pad*2, W, bandH + pad*2);
+  // pin mark
+  let y = H - bandH + pad;
+  const r = big*0.42, px = pad + r, py = y + big*0.5;
+  ctx.fillStyle = "#e3a21a"; ctx.beginPath(); ctx.arc(px, py - r*0.2, r, Math.PI, 0); ctx.lineTo(px, py + r*1.3); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#1d4a40"; ctx.beginPath(); ctx.arc(px, py - r*0.2, r*0.4, 0, Math.PI*2); ctx.fill();
+  ctx.textBaseline = "top"; ctx.fillStyle = "#ffffff";
+  ctx.font = `600 ${big}px "IBM Plex Sans", system-ui, sans-serif`;
+  for (const l of tLines){ ctx.fillText(l, pad + big*1.6, y); y += big*1.25; }
+  ctx.font = `400 ${small}px "IBM Plex Sans", system-ui, sans-serif`; ctx.fillStyle = "rgba(255,255,255,.88)";
+  for (const l of info){ ctx.fillText(l, pad, y + small*0.15); y += small*1.4; }
+  ctx.font = `500 ${Math.round(small*0.8)}px "IBM Plex Mono", monospace`; ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.textAlign = "right";
+  ctx.fillText("Pinbook", W - pad, H - pad - small*0.8);
+  return new Promise(r => c.toBlob(b => r(b), "image/jpeg", .88));
+}
+async function sharePin(){
+  const p = cur, note = $("#detNote").value.trim();
+  const text = pinShareText(p, note);
+  const title = note ? note.split("\n")[0].slice(0, 60) : (p.place || "Pinned location");
+  const btn = $("#detShare"); btn.disabled = true;
+  try {
+    const img = p.hasPhoto ? await stampedPhoto(p, note) : null;
+    const fname = `pin-${new Date(p.ts).toISOString().slice(0,16).replace(/[:T]/g,"-")}.jpg`;
+    if (isNative){
+      const {Filesystem, Share} = window.Capacitor.Plugins;
+      if (img){
+        const data = (await blobToDataURL(img)).split(",")[1];
+        const w = await Filesystem.writeFile({path: fname, data, directory: "CACHE"});
+        await Share.share({title, text, files: [w.uri], dialogTitle: "Share pin"});
+      } else {
+        await Share.share({title, text, dialogTitle: "Share pin"});
+      }
+      return;
+    }
+    if (navigator.share){
+      const file = img ? new File([img], fname, {type: "image/jpeg"}) : null;
+      if (file && navigator.canShare && navigator.canShare({files: [file]})) await navigator.share({title, text, files: [file]});
+      else await navigator.share({title, text});
+      return;
+    }
+    await navigator.clipboard.writeText(text); toast("Pin details copied");
+  } catch (e) {
+    const m = String(e && (e.message || e.name) || e);
+    if (!/cancel|abort/i.test(m)) toast("Couldn't share: " + m);
+  } finally { btn.disabled = false; }
+}
+$("#detShare").onclick = sharePin;
 $("#detCopy").onclick = async () => {
   const t = fmtCoord(cur.lat, cur.lng);
   try { await navigator.clipboard.writeText(t); toast("Coordinates copied"); } catch { toast(t); }
