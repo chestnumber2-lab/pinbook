@@ -1,0 +1,71 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install Capacitor
+        run: npm install --no-audit --no-fund
+
+      - name: Create Android project
+        run: npx cap add android
+
+      - name: Add location and camera permissions
+        run: |
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's#</manifest>#    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.location.gps" android:required="false" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n</manifest>#' $M
+          cat $M
+
+      - name: App icon and splash
+        continue-on-error: true
+        run: npx capacitor-assets generate --android --iconBackgroundColor '#1d4a40' --splashBackgroundColor '#1d4a40'
+
+      - name: Sync web files
+        run: npx cap sync android
+
+      - name: Use the repo's fixed signing key (so updates install over the old app)
+        run: |
+          mkdir -p ~/.android
+          cp android-config/debug.keystore ~/.android/debug.keystore
+
+      - name: Build APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../Pinbook.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pinbook-apk
+          path: Pinbook.apk
+
+      - name: Publish to the "latest" release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Pinbook (latest build)
+          body: |
+            Latest Android build from commit ${{ github.sha }}.
+            Download **Pinbook.apk** on your phone and open it to install.
+          files: Pinbook.apk
+          make_latest: true

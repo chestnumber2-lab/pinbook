@@ -1,0 +1,8 @@
+{
+  "appId": "io.github.chestnumber2lab.pinbook",
+  "appName": "Pinbook",
+  "webDir": "web",
+  "android": {
+    "allowMixedContent": false
+  }
+}
